@@ -1,0 +1,9 @@
+{
+  "name": "finter-license-server",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "start": "node server.js",
+    "issue-code": "node server.js issue-code"
+  }
+}

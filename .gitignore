@@ -29,7 +29,7 @@ pids/
 .env.development.local
 .env.test.local
 .env.production.local
-
+INTERVIEW_CONTEXT.txt
 # IDE-specific files
 .idea/
 .vscode/

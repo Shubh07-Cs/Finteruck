@@ -1,4 +1,4 @@
-const { app, BrowserWindow, globalShortcut, ipcMain, screen, desktopCapturer, clipboard, nativeImage } = require('electron');
+const { app, BrowserWindow, globalShortcut, ipcMain, screen, desktopCapturer, clipboard, nativeImage, dialog } = require('electron');
 
 // CRITICAL: Chromium flags MUST be set before app is ready
 app.commandLine.appendSwitch('enable-media-stream');
@@ -42,11 +42,12 @@ require('dotenv').config({ path: envPath });
 console.log('Loaded .env from:', envPath);
 console.log('GEMINI_API_KEY:', process.env.GEMINI_API_KEY ? '✅ Found' : '❌ Missing');
 
-
-require('dotenv').config({ path: envPath });
-
 const GeminiService = require('./gemini-service');
 const DeepgramService = require('./deepgram-service');
+const CaptureSidecarService = require('./capture-sidecar-service');
+const LicenseManager = require('./license-manager');
+const GoogleLicenseManager = require('./google-license-manager');
+const ApiSecretStore = require('./api-secret-store');
 
 (async () => {
 
@@ -58,6 +59,24 @@ const MAX_SCREENSHOTS = 3;
 // Deepgram state
 let deepgramService = null;
 let isDeepgramActive = false;
+let deepgramStoppedByUser = false;
+let captureSidecarService = null;
+let activationWindow = null;
+const licenseRequired = process.env.LICENSE_REQUIRED !== 'false';
+const googleLicenseUrl = process.env.GOOGLE_LICENSE_URL;
+const licenseManager = googleLicenseUrl
+  ? new GoogleLicenseManager({
+      serverUrl: googleLicenseUrl,
+      dataDir: path.join(app.getPath('userData'), 'license'),
+      offlineGraceDays: Number(process.env.LICENSE_OFFLINE_GRACE_DAYS || 7),
+    })
+  : new LicenseManager({
+      serverUrl: process.env.LICENSE_SERVER_URL,
+      serverPublicKeyBase64: process.env.LICENSE_SERVER_PUBLIC_KEY_BASE64,
+      appId: 'finter',
+      dataDir: path.join(app.getPath('userData'), 'license'),
+    });
+const apiSecretStore = new ApiSecretStore(path.join(app.getPath('userData'), 'license'));
 
 // Safe IPC sender to prevent "Render frame was disposed" errors during shutdown/reload
 function safeSend(channel, ...args) {
@@ -94,17 +113,48 @@ ipcMain.handle('get-desktop-sources', async () => {
 // Initialize Gemini Service with rate limiting
 let geminiService = null;
 
-try {
-  if (!process.env.GEMINI_API_KEY) {
-    console.error('GEMINI_API_KEY not found in environment variables');
-  } else {
-    console.log('Initializing Gemini AI Service with rate limiting...');
-    geminiService = new GeminiService(process.env.GEMINI_API_KEY);
-    console.log('Gemini AI Service initialized successfully');
-  }
-} catch (error) {
-  console.error('Failed to initialize Gemini AI Service:', error);
+function getBackgroundContextPath() {
+  return path.join(app.getPath('userData'), 'background-context.txt');
 }
+
+function loadSavedBackgroundContext() {
+  try {
+    const filePath = getBackgroundContextPath();
+    if (fs.existsSync(filePath)) {
+      return fs.readFileSync(filePath, 'utf8');
+    }
+  } catch (err) {
+    console.error('Failed to load background context:', err.message);
+  }
+  return process.env.INTERVIEW_CONTEXT || '';
+}
+
+function initializeGemini() {
+  try {
+    if (!process.env.GEMINI_API_KEY) {
+      console.error('GEMINI_API_KEY not found');
+      return;
+    }
+    geminiService = new GeminiService(process.env.GEMINI_API_KEY, {
+      onModelChange: (newModel, prevModel) => {
+        safeSend('gemini-model-changed', { model: newModel, previous: prevModel });
+      }
+    });
+    geminiService.setBackgroundContext(loadSavedBackgroundContext());
+    console.log('Gemini AI Service initialized successfully');
+  } catch (error) {
+    console.error('Failed to initialize Gemini AI Service:', error);
+  }
+}
+
+try {
+  const storedSecrets = apiSecretStore.load();
+  if (storedSecrets.geminiKey) process.env.GEMINI_API_KEY = storedSecrets.geminiKey;
+  if (storedSecrets.deepgramKey) process.env.DEEPGRAM = storedSecrets.deepgramKey;
+} catch (error) {
+  console.error('Could not load stored API keys:', error.message);
+}
+initializeGemini();
 
 function createStealthWindow() {
   console.log('Creating stealth window...');
@@ -130,8 +180,7 @@ function createStealthWindow() {
       nodeIntegration: false,
       contextIsolation: true,
       preload: path.join(__dirname, 'preload.js'),
-      backgroundThrottling: false,
-      partition: 'persist:chatgpt'
+      backgroundThrottling: false
     },
     frame: false,
     transparent: true,
@@ -153,9 +202,9 @@ function createStealthWindow() {
 
   console.log('BrowserWindow created');
   
-  // --- Load ChatGPT DIRECTLY in the main window (no BrowserView!) ---
-  console.log('Loading ChatGPT directly...');
-  mainWindow.loadURL('https://chatgpt.com');
+  // --- Load local stealth UI ---
+  console.log('Loading local stealth UI...');
+  mainWindow.loadFile(path.join(__dirname, 'renderer.html'));
 
   // Grant ALL permissions (microphone, camera, etc.)
   mainWindow.webContents.session.setPermissionRequestHandler((webContents, permission, callback) => {
@@ -167,16 +216,9 @@ function createStealthWindow() {
     return true;
   });
 
-  // Handle popups (Google OAuth login)
+  // Block external popups
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    console.log('Popup requested:', url);
-    // Navigate in-place for OAuth
-    if (url.includes('accounts.google.com') || url.includes('auth0.com') || 
-        url.includes('openai.com') || url.includes('chatgpt.com') ||
-        url.includes('login') || url.includes('auth') || url.includes('signin')) {
-      mainWindow.webContents.loadURL(url);
-      return { action: 'deny' };
-    }
+    console.log('Popup blocked:', url);
     return { action: 'deny' };
   });
   
@@ -206,385 +248,26 @@ function createStealthWindow() {
   
   mainWindow.setIgnoreMouseEvents(false);
   
-  // Inject drag handle after ChatGPT loads
   mainWindow.webContents.on('did-finish-load', () => {
-    console.log('ChatGPT page loaded, injecting drag handle...');
-    
-    mainWindow.webContents.insertCSS(`
-      /* Injected stealth drag bar */
-      #stealth-drag-bar {
-        position: fixed;
-        top: 0;
-        left: 0;
-        right: 0;
-        height: 32px;
-        background: #212121;
-        z-index: 999999;
-        display: flex;
-        align-items: center;
-        justify-content: flex-end;
-        padding-right: 10px;
-        -webkit-app-region: drag;
-        cursor: move;
-        user-select: none;
-        -webkit-user-select: none;
-      }
-      #stealth-close-btn {
-        -webkit-app-region: no-drag;
-        width: 18px;
-        height: 18px;
-        border-radius: 50%;
-        border: none;
-        background: rgba(255, 59, 48, 0.7);
-        color: white;
-        font-size: 13px;
-        font-weight: bold;
-        cursor: pointer;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        transition: all 0.2s ease;
-        padding: 0;
-        line-height: 1;
-        margin-left: 8px;
-      }
-      #stealth-close-btn:hover {
-        background: rgba(255, 59, 48, 1);
-        transform: scale(1.15);
-      }
-      
-      #stealth-minimize-btn {
-        -webkit-app-region: no-drag;
-        width: 18px;
-        height: 18px;
-        border-radius: 50%;
-        border: none;
-        background: rgba(255, 199, 44, 0.7);
-        color: white;
-        font-size: 18px;
-        font-weight: bold;
-        cursor: pointer;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        transition: all 0.2s ease;
-        padding: 0;
-        line-height: 0.5;
-        padding-bottom: 4px;
-      }
-      #stealth-minimize-btn:hover {
-        background: rgba(255, 199, 44, 1);
-        transform: scale(1.15);
-      }
-      
-      /* Push ChatGPT content down so it's not hidden behind the bar */
-      body {
-        padding-top: 32px !important;
-      }
-      
-      /* Make ChatGPT background translucent */
-      html, body, #__next, main, div[class*="bg-token-main-surface"] {
-        background-color: transparent !important;
-        background: transparent !important;
-      }
-      
-      /* The glassmorphism is now handled by #stealth-glass-bg to prevent breaking position:fixed */
-      
-      /* Ensure text remains readable */
-      * {
-        text-shadow: 0 1px 2px rgba(0,0,0,0.5);
-      }
+    console.log('Local UI loaded');
 
-      /* Deepgram green dot indicator */
-      #stealth-deepgram-dot {
-        width: 8px;
-        height: 8px;
-        border-radius: 50%;
-        background: #00ff00;
-        margin-right: auto;
-        margin-left: 10px;
-        display: none;
-        animation: pulse-green 1.5s infinite;
-      }
-      @keyframes pulse-green {
-        0%, 100% { opacity: 1; box-shadow: 0 0 4px #00ff00; }
-        50% { opacity: 0.5; box-shadow: 0 0 8px #00ff00; }
-      }
-
-      /* Deepgram interim text overlay */
-      #stealth-interim-text {
-        position: fixed;
-        top: 34px;
-        left: 0;
-        right: 0;
-        background: rgba(0, 0, 0, 0.75);
-        color: #aaa;
-        font-size: 12px;
-        padding: 4px 10px;
-        z-index: 999998;
-        display: none;
-        font-style: italic;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        text-shadow: none;
-      }
-    `).then(() => console.log('CSS injected'));
-    
-    mainWindow.webContents.executeJavaScript(`
-      if (!document.getElementById('stealth-drag-bar')) {
-        const bar = document.createElement('div');
-        bar.id = 'stealth-drag-bar';
-
-        const dgDot = document.createElement('div');
-        dgDot.id = 'stealth-deepgram-dot';
-        dgDot.title = 'Deepgram listening';
-        bar.appendChild(dgDot);
-        
-        const minBtn = document.createElement('button');
-        minBtn.id = 'stealth-minimize-btn';
-        minBtn.textContent = '-';
-        minBtn.title = 'Minimize';
-        minBtn.addEventListener('click', () => {
-          if (window.electronAPI && window.electronAPI.toggleCollapse) {
-            window.electronAPI.toggleCollapse();
-          }
-        });
-
-        const closeBtn = document.createElement('button');
-        closeBtn.id = 'stealth-close-btn';
-        closeBtn.textContent = 'x';
-        closeBtn.title = 'Close';
-        closeBtn.addEventListener('click', () => {
-          if (window.electronAPI) {
-            window.electronAPI.closeApp();
-          }
-        });
-        
-        bar.appendChild(minBtn);
-        bar.appendChild(closeBtn);
-        document.body.prepend(bar);
-        console.log('Stealth drag bar injected');
-        
-        // Inject a dedicated fixed background div for glassmorphism
-        const glassBg = document.createElement('div');
-        glassBg.id = 'stealth-glass-bg';
-        glassBg.style.cssText = 'position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: -9999; background: rgba(30, 30, 30, 0.6); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); pointer-events: none;';
-        document.body.prepend(glassBg);
-      }
-    `).then(() => console.log('Drag bar JS injected'));
-
-    // Inject Deepgram audio capture and ChatGPT text injection logic
-    mainWindow.webContents.executeJavaScript(`
-      (function() {
-        let audioStream = null;
-        let audioContext = null;
-        let scriptProcessor = null;
-
-        // --- UPGRADED: Turn Coalescer (inspired by Natively) ---
-        // Accumulates transcript segments into complete thoughts before
-        // sending to ChatGPT, preventing fragmented half-sentence prompts.
-        let finalSegments = [];
-        let currentInterim = '';
-        let autoSendTimer = null;
-        // After Deepgram's utterance_end (3s silence), wait 1.5s more before
-        // auto-sending. Total patience: ~4.5s of silence. Interviewers rarely
-        // pause that long mid-question, so half-sends are eliminated.
-        const AUTO_SEND_DELAY = 1500;
-
-        // --- Alt+Enter Manual Send Support ---
-        // Expose a flush function so the main process can trigger immediate send
-        window.__deepgramFlushNow = function() {
-          if (autoSendTimer) { clearTimeout(autoSendTimer); autoSendTimer = null; }
-          const fullText = finalSegments.join(' ').trim();
-          if (fullText) {
-            injectAndSend(fullText);
-          }
-          finalSegments = [];
-          currentInterim = '';
-          hideInterimText();
-        };
-
-        if (!window.electronAPI) return;
-
-        // Listen for Deepgram status changes (start/stop)
-        window.electronAPI.onDeepgramStatus(function(status) {
-          const dot = document.getElementById('stealth-deepgram-dot');
-          if (dot) dot.style.display = status.active ? 'block' : 'none';
-          if (status.active) {
-            startAudioCapture();
-          } else {
-            stopAudioCapture();
-          }
-        });
-
-        // Listen for Deepgram transcript results
-        window.electronAPI.onDeepgramTranscript(function(result) {
-
-          // --- UPGRADED: Dual endpoint handling (speech_final + utterance_end) ---
-          if (result.endpoint) {
-            // An endpoint means the speaker paused or finished.
-            // Start a short timer — if no new speech arrives, auto-send.
-            if (autoSendTimer) clearTimeout(autoSendTimer);
-
-            autoSendTimer = setTimeout(function() {
-              autoSendTimer = null;
-              const fullText = finalSegments.join(' ').trim();
-              if (fullText) {
-                injectAndSend(fullText);
-              }
-              finalSegments = [];
-              currentInterim = '';
-              hideInterimText();
-            }, AUTO_SEND_DELAY);
-            return;
-          }
-
-          if (result.isFinal && result.text) {
-            // Final segment — accumulate into the turn
-            finalSegments.push(result.text);
-            currentInterim = '';
-
-            // Cancel any pending auto-send (more speech is coming)
-            if (autoSendTimer) { clearTimeout(autoSendTimer); autoSendTimer = null; }
-
-            // Show accumulated text in the overlay
-            showInterimText(finalSegments.join(' '));
-
-          } else if (!result.isFinal && result.text) {
-            // Interim (partial) — show live preview but don't accumulate
-            currentInterim = result.text;
-            showInterimText(finalSegments.join(' ') + ' ' + currentInterim);
-          }
-        });
-
-        async function startAudioCapture() {
-          try {
-            const sourceId = await window.electronAPI.getDesktopAudioSource();
-            if (!sourceId) { console.error('No desktop audio source'); return; }
-
-            audioStream = await navigator.mediaDevices.getUserMedia({
-              audio: { mandatory: { chromeMediaSource: 'desktop' } },
-              video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: sourceId } }
-            });
-            // Stop video tracks immediately - we only need audio
-            audioStream.getVideoTracks().forEach(function(t) { t.stop(); });
-
-            // --- UPGRADED: 16kHz sample rate for Deepgram linear16 ---
-            audioContext = new AudioContext({ sampleRate: 16000 });
-            const source = audioContext.createMediaStreamSource(audioStream);
-
-            // --- UPGRADED: Smaller buffer (2048 samples = 128ms at 16kHz) ---
-            // Down from 4096 (256ms). Halves the audio latency.
-            scriptProcessor = audioContext.createScriptProcessor(2048, 1, 1);
-
-            // Silent gain node to prevent audio echo
-            const silentGain = audioContext.createGain();
-            silentGain.gain.value = 0;
-
-            scriptProcessor.onaudioprocess = function(event) {
-              const float32 = event.inputBuffer.getChannelData(0);
-              const int16 = new Int16Array(float32.length);
-              for (let i = 0; i < float32.length; i++) {
-                const s = Math.max(-1, Math.min(1, float32[i]));
-                int16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
-              }
-              window.electronAPI.sendAudioChunk(int16.buffer);
-            };
-
-            source.connect(scriptProcessor);
-            scriptProcessor.connect(silentGain);
-            silentGain.connect(audioContext.destination);
-            console.log('Deepgram audio capture started (2048 buffer, 16kHz)');
-          } catch (err) {
-            console.error('Audio capture failed:', err);
-          }
-        }
-
-        function stopAudioCapture() {
-          if (autoSendTimer) { clearTimeout(autoSendTimer); autoSendTimer = null; }
-          if (scriptProcessor) { scriptProcessor.disconnect(); scriptProcessor = null; }
-          if (audioContext) { audioContext.close(); audioContext = null; }
-          if (audioStream) { audioStream.getTracks().forEach(function(t) { t.stop(); }); audioStream = null; }
-          finalSegments = [];
-          currentInterim = '';
-          hideInterimText();
-          console.log('Deepgram audio capture stopped');
-        }
-
-        function showInterimText(text) {
-          let el = document.getElementById('stealth-interim-text');
-          if (!el) {
-            el = document.createElement('div');
-            el.id = 'stealth-interim-text';
-            document.body.appendChild(el);
-          }
-          el.textContent = '[listening] ' + text;
-          el.style.display = 'block';
-        }
-
-        function hideInterimText() {
-          const el = document.getElementById('stealth-interim-text');
-          if (el) { el.style.display = 'none'; el.textContent = ''; }
-        }
-
-        function injectAndSend(text) {
-          // --- Ultra-fast, student-tone prompt ---
-          const prompt = '[RULES: Answer like a normal college student talking in an interview — casual, simple words, no fancy vocabulary. Sound natural and conversational like you are explaining to a friend. Use correct technical terms only where needed. MAX 2-3 lines. No intro, no filler, no "Sure!", no "Great question!", no repeating the question. For code: just the code + 1-line explanation. Go.]\\n\\n' + text;
-
-          // Find ChatGPT input (handles both textarea and contenteditable)
-          const textarea = document.querySelector('#prompt-textarea');
-          if (!textarea) { console.error('ChatGPT input not found'); return; }
-
-          if (textarea.tagName === 'TEXTAREA') {
-            const nativeSetter = Object.getOwnPropertyDescriptor(
-              window.HTMLTextAreaElement.prototype, 'value'
-            ).set;
-            nativeSetter.call(textarea, prompt);
-            textarea.dispatchEvent(new Event('input', { bubbles: true }));
-          } else {
-            // Contenteditable div (ProseMirror)
-            textarea.focus();
-            textarea.innerHTML = '';
-            const p = document.createElement('p');
-            p.textContent = prompt;
-            textarea.appendChild(p);
-            textarea.dispatchEvent(new Event('input', { bubbles: true }));
-          }
-
-          // Auto-send after brief delay (user can also manually send earlier)
-          setTimeout(function() {
-            const sendBtn = document.querySelector('[data-testid="send-button"]') ||
-                            document.querySelector('button[aria-label*="Send"]');
-            if (sendBtn && !sendBtn.disabled) {
-              sendBtn.click();
-              console.log('Deepgram: auto-sent to ChatGPT');
-            }
-          }, 400);
-        }
-      })();
-    `).then(() => console.log('Deepgram audio JS injected'));
-    
     mainWindow.show();
     mainWindow.focus();
     console.log('Window shown');
-    
-    // CRITICAL: Apply content protection AFTER the window is shown. 
-    // On Windows, calling show() on a hidden window can reset the WDA flag.
 
-//*************************** */
+    // CRITICAL: Apply content protection AFTER the window is shown.
+    // On Windows, calling show() on a hidden window can reset the WDA flag.
     mainWindow.setContentProtection(true);
     console.log('Content protection enabled for stealth (post-show)');
   });
-  
+
   mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription) => {
     console.error('Failed to load:', errorCode, errorDescription);
   });
-  
+
   // Handle console messages
   mainWindow.webContents.on('console-message', (event, level, message, line, sourceId) => {
-    if (message.includes('popover') || message.includes('SafeArea')) return; // Suppress noise
-    console.log(`ChatGPT console.${level}: ${message}`);
+    console.log(`Renderer console.${level}: ${message}`);
   });
   
   if (process.env.NODE_ENV === 'development') {
@@ -593,17 +276,29 @@ function createStealthWindow() {
 }
 
 function registerStealthShortcuts() {
+  globalShortcut.register('Alt+L', () => {
+    createActivationWindow();
+  });
+
   globalShortcut.register('CommandOrControl+Alt+Shift+H', () => {
     toggleStealthMode();
   });
 
   globalShortcut.register('CommandOrControl+Alt+Shift+S', async () => {
-    await takeStealthScreenshot();
+    try {
+      await takeStealthScreenshot();
+    } catch (err) {
+      safeSend('error', `Screenshot failed: ${err.message}`);
+    }
   });
   
   // Easier shortcut for interview stealth
   globalShortcut.register('Alt+S', async () => {
-    await takeStealthScreenshot();
+    try {
+      await takeStealthScreenshot();
+    } catch (err) {
+      safeSend('error', `Screenshot failed: ${err.message}`);
+    }
   });
 
   globalShortcut.register('CommandOrControl+Alt+Shift+A', async () => {
@@ -620,15 +315,11 @@ function registerStealthShortcuts() {
     await toggleDeepgram();
   });
 
-  // Manual send: immediately flush accumulated transcript to ChatGPT
+  // Manual send: immediately flush accumulated transcript to Gemini UI
   // Use when the interviewer has clearly finished and you want a fast answer
   globalShortcut.register('Alt+Return', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.executeJavaScript(
-        'if (window.__deepgramFlushNow) window.__deepgramFlushNow();'
-      ).catch(() => {});
-      console.log('Alt+Enter: Manual flush triggered');
-    }
+    safeSend('deepgram-flush-now');
+    console.log('Alt+Enter: Manual flush triggered');
   });
 
   globalShortcut.register('CommandOrControl+Alt+Shift+X', () => {
@@ -660,6 +351,7 @@ let isVisible = true;
 let autoHideTimer = null;
 
 function toggleStealthMode() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
   if (autoHideTimer) {
     clearTimeout(autoHideTimer);
     autoHideTimer = null;
@@ -677,6 +369,7 @@ function toggleStealthMode() {
 }
 
 function emergencyHide() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
   if (autoHideTimer) {
     clearTimeout(autoHideTimer);
     autoHideTimer = null;
@@ -727,6 +420,7 @@ function emergencyHide() {
 }
 
 function moveToPosition(position) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
   const { width, height } = screen.getPrimaryDisplay().workAreaSize;
   const windowBounds = mainWindow.getBounds();
   
@@ -827,21 +521,23 @@ async function analyzeForMeetingWithContext(context = '') {
     return;
   }
 
+  const requestId = `analysis_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
   try {
     console.log('Sending analysis start signal...');
-    safeSend('analysis-start');
+    safeSend('analysis-start', { requestId });
     
     console.log('Processing screenshots...');
     const imageParts = await Promise.all(
-      screenshots.map(async (path) => {
-        console.log(`Processing screenshot: ${path}`);
+      screenshots.map(async (imgPath) => {
+        console.log(`Processing screenshot: ${imgPath}`);
         
-        if (!fs.existsSync(path)) {
-          console.error(`Screenshot file not found: ${path}`);
-          throw new Error(`Screenshot file not found: ${path}`);
+        if (!fs.existsSync(imgPath)) {
+          console.error(`Screenshot file not found: ${imgPath}`);
+          throw new Error(`Screenshot file not found: ${imgPath}`);
         }
         
-        const imageData = fs.readFileSync(path);
+        const imageData = fs.readFileSync(imgPath);
         console.log(`Image data size: ${imageData.length} bytes`);
         
         return {
@@ -855,9 +551,13 @@ async function analyzeForMeetingWithContext(context = '') {
 
     console.log(`Prepared ${imageParts.length} image parts for analysis`);
 
+    const backgroundContext = geminiService.getBackgroundContext();
+    const recentHistory = geminiService.getContextString();
+    const backgroundBlock = backgroundContext ? `\nCANDIDATE BACKGROUND:\n${backgroundContext}\n` : '';
+    const historyBlock = recentHistory ? `\nRECENT CONVERSATION:\n${recentHistory}\n` : '';
     const contextPrompt = context ? `
     
-CONVERSATION CONTEXT:
+LATEST QUESTION / CONTEXT:
 ${context}
 
 Based on the conversation context above and the screenshots provided, please:
@@ -870,8 +570,7 @@ FORMAT YOUR RESPONSE AS:
     ` : '';
 
     const prompt = `You are an expert AI assistant for technical meetings and interviews. Analyze the provided screenshots and conversation context.
-
-${contextPrompt}
+${backgroundBlock}${historyBlock}${contextPrompt}
 
 **CODE SOLUTION:**
 \`\`\`[language]
@@ -896,12 +595,18 @@ Rules:
 
 Analyze the screenshots and conversation context:`;
 
-    console.log('Sending request to Gemini with rate limiting...');
-    const text = await geminiService.generateMultimodal([prompt, ...imageParts]);
+    console.log('Sending streaming multimodal request to Gemini...');
+    let meta = null;
+    const text = await geminiService.generateMultimodal([prompt, ...imageParts], {
+      onStatus: (status) => safeSend('gemini-status', { requestId, status }),
+      onChunk: (fullText, chunk) => safeSend('gemini-stream-chunk', { requestId, fullText, chunk }),
+      onMeta: (m) => { meta = m; },
+    });
     console.log('Received response from Gemini');
-    
-    console.log('Generated text length:', text.length);
-    console.log('Generated text preview:', text.substring(0, 200) + '...');
+
+    // Sync screenshot analysis into Gemini history so follow-up questions remember it
+    geminiService.addToHistory('user', context ? `[Screenshot + context]: ${context}` : `[Analyzed ${screenshots.length} screenshot(s)]`);
+    geminiService.addToHistory('assistant', text);
 
     chatContext.push({
       type: 'analysis',
@@ -910,29 +615,29 @@ Analyze the screenshots and conversation context:`;
       screenshotCount: screenshots.length
     });
 
-    safeSend('analysis-result', { text });
+    safeSend('analysis-result', { requestId, text, meta });
     console.log('Analysis result sent to renderer');
     
   } catch (error) {
     console.error('Analysis error details:', error);
-    console.error('Error message:', error.message);
-    console.error('Error stack:', error.stack);
     
     let errorMessage = 'Analysis failed';
+    const msg = error.message || '';
     
-    if (error.message.includes('API_KEY')) {
+    if (msg.includes('API_KEY')) {
       errorMessage = 'Invalid API key. Please check your GEMINI_API_KEY.';
-    } else if (error.message.includes('quota')) {
+    } else if (msg.includes('quota')) {
       errorMessage = 'API quota exceeded. Please try again later.';
-    } else if (error.message.includes('network') || error.message.includes('fetch')) {
+    } else if (msg.includes('network') || msg.includes('fetch')) {
       errorMessage = 'Network error. Please check your internet connection.';
-    } else if (error.message.includes('model')) {
+    } else if (msg.includes('model')) {
       errorMessage = 'AI model error. Please try a different model.';
     } else {
-      errorMessage = `Analysis failed: ${error.message}`;
+      errorMessage = `Analysis failed: ${msg}`;
     }
     
     safeSend('analysis-result', {
+      requestId,
       error: errorMessage
     });
   }
@@ -1035,18 +740,21 @@ ipcMain.handle('analyze-multimodal', async (event, audioBase64) => {
   }
 });
 
-ipcMain.handle('analyze-stealth-with-context', async (event, context) => {
-  console.log('IPC: analyze-stealth-with-context called with context length:', context.length);
-  return await analyzeForMeetingWithContext(context);
+ipcMain.handle('analyze-stealth-with-context', async (event, context = '') => {
+  const safeContext = typeof context === 'string' ? context : '';
+  console.log('IPC: analyze-stealth-with-context called with context length:', safeContext.length);
+  return await analyzeForMeetingWithContext(safeContext);
 });
 
 ipcMain.handle('clear-stealth', () => {
   console.log('IPC: clear-stealth called');
-  screenshots.forEach(path => {
-    if (fs.existsSync(path)) {
-      fs.unlinkSync(path);
-      console.log(`Deleted screenshot: ${path}`);
-    }
+  screenshots.forEach(imgPath => {
+    try {
+      if (fs.existsSync(imgPath)) {
+        fs.unlinkSync(imgPath);
+        console.log(`Deleted screenshot: ${imgPath}`);
+      }
+    } catch {}
   });
   screenshots = [];
   chatContext = [];
@@ -1054,9 +762,27 @@ ipcMain.handle('clear-stealth', () => {
   return { success: true };
 });
 
+function cleanupBeforeExit() {
+  try { globalShortcut.unregisterAll(); } catch {}
+  if (captureSidecarService) {
+    try { captureSidecarService.stop(); } catch {}
+    captureSidecarService = null;
+  }
+  if (deepgramService) {
+    try { deepgramService.stop(); } catch {}
+    deepgramService = null;
+  }
+  screenshots.forEach(imgPath => {
+    try {
+      if (fs.existsSync(imgPath)) fs.unlinkSync(imgPath);
+    } catch {}
+  });
+  screenshots = [];
+}
+
 ipcMain.handle('close-app', () => {
   console.log('IPC: close-app called');
-  if (deepgramService) { deepgramService.stop(); deepgramService = null; }
+  cleanupBeforeExit();
   app.exit(0);
   process.exit(0);
   return { success: true };
@@ -1067,6 +793,11 @@ ipcMain.handle('close-app', () => {
 async function toggleDeepgram() {
   if (isDeepgramActive) {
     console.log('Stopping Deepgram...');
+    deepgramStoppedByUser = true;
+    if (captureSidecarService) {
+      captureSidecarService.stop();
+      captureSidecarService = null;
+    }
     if (deepgramService) {
       deepgramService.stop();
       deepgramService = null;
@@ -1075,12 +806,65 @@ async function toggleDeepgram() {
     safeSend('deepgram-status', { active: false });
     console.log('Deepgram stopped');
   } else {
+    deepgramStoppedByUser = false;
     const apiKey = process.env.DEEPGRAM;
     if (!apiKey) {
       console.error('No DEEPGRAM API key found in .env');
+      safeSend('deepgram-status', { active: false, hint: 'Missing DEEPGRAM API key in .env' });
       return;
     }
-    console.log('Starting Deepgram...');
+
+    const devSidecar = 'C:\\Users\\shubh\\Downloads\\meeting-assistant\\capture-sidecar';
+    const workDir = app.isPackaged
+      ? process.resourcesPath
+      : devSidecar;
+    const exeCandidates = app.isPackaged
+      ? [path.join(process.resourcesPath, 'capture-sidecar.exe')]
+      : [
+          path.join(devSidecar, 'target', 'release', 'capture-sidecar.exe'),
+          path.join(process.resourcesPath || '', 'capture-sidecar.exe'),
+        ];
+    const exePath = exeCandidates.find((candidate) => fs.existsSync(candidate));
+
+    if (exePath) {
+      console.log('Starting capture-sidecar:', exePath);
+      captureSidecarService = new CaptureSidecarService({
+        exePath,
+        workDir,
+        outDir: path.join(app.isPackaged ? process.resourcesPath : devSidecar, 'recordings'),
+        modelsDir: path.join(app.isPackaged ? process.resourcesPath : devSidecar, 'models'),
+        language: 'multi',
+      });
+
+      captureSidecarService.start(
+        (result) => safeSend('deepgram-transcript', result),
+        (status) => {
+          if (status.error) {
+            console.error('capture-sidecar failed:', status.error);
+            captureSidecarService = null;
+            isDeepgramActive = false;
+            safeSend('deepgram-status', {
+              active: false,
+              source: 'capture-sidecar',
+              hint: `Audio sidecar error: ${status.error}`
+            });
+            return;
+          }
+          if (!status.active && status.exitCode !== undefined) {
+            console.warn(`capture-sidecar exited with code ${status.exitCode}`);
+            captureSidecarService = null;
+            if (!deepgramStoppedByUser && status.exitCode !== 0) {
+              status.hint = 'No active call detected — start Meet/Zoom/Teams first, then press Alt+R';
+            }
+          }
+          safeSend('deepgram-status', status);
+          isDeepgramActive = status.active;
+        }
+      );
+      return;
+    }
+
+    console.log('capture-sidecar not found; starting legacy Deepgram fallback...');
     deepgramService = new DeepgramService(apiKey);
 
     deepgramService.onTranscript((result) => {
@@ -1139,6 +923,7 @@ ipcMain.handle('toggle-collapse', () => {
     });
     isCollapsed = true;
   }
+  safeSend('collapse-changed', { collapsed: isCollapsed });
   return { success: true, collapsed: isCollapsed };
 });
 
@@ -1196,6 +981,89 @@ ipcMain.handle('generate-follow-up-email', async () => {
     return { success: true, email };
   } catch (error) {
     console.error('Error generating email:', error);
+    return { success: false, error: error.message };
+  }
+});
+
+ipcMain.handle('toggle-deepgram', async () => {
+  await toggleDeepgram();
+  return { active: isDeepgramActive };
+});
+
+ipcMain.handle('get-active-model', () => {
+  return geminiService ? geminiService.getActiveModel() : (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite');
+});
+
+ipcMain.handle('ask-gemini', async (event, payload) => {
+  const isObj = payload && typeof payload === 'object';
+  const prompt = isObj ? String(payload.prompt || '') : String(payload || '');
+  const mode = isObj ? (payload.mode || 'short') : 'short';
+  const requestId = isObj && payload.requestId ? payload.requestId : `req_${Date.now()}`;
+
+  try {
+    if (!geminiService) {
+      throw new Error('Gemini service not initialized. Check GEMINI_API_KEY.');
+    }
+    let meta = null;
+    const answer = await geminiService.answerInterviewQuestion(prompt, {
+      mode,
+      onStatus: (status) => {
+        safeSend('gemini-status', { requestId, status });
+      },
+      onChunk: (fullText, chunk) => {
+        safeSend('gemini-stream-chunk', { requestId, fullText, chunk });
+      },
+      onMeta: (m) => {
+        meta = m;
+      }
+    });
+    return { success: true, answer, requestId, meta };
+  } catch (error) {
+    console.error('Error in ask-gemini:', error);
+    return { success: false, error: error.message, requestId };
+  }
+});
+
+ipcMain.handle('get-background-context', () => {
+  return loadSavedBackgroundContext();
+});
+
+ipcMain.handle('save-background-context', (event, text) => {
+  try {
+    const clean = (text || '').trim();
+    const filePath = getBackgroundContextPath();
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, clean, 'utf8');
+    if (geminiService) {
+      geminiService.setBackgroundContext(clean);
+    }
+    return { success: true };
+  } catch (error) {
+    console.error('Error saving background context:', error);
+    return { success: false, error: error.message };
+  }
+});
+
+ipcMain.handle('load-background-context-file', async () => {
+  try {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select Background Context File',
+      properties: ['openFile'],
+      filters: [{ name: 'Text / Markdown', extensions: ['txt', 'md'] }],
+    });
+    if (result.canceled || !result.filePaths.length) {
+      return { canceled: true };
+    }
+    const content = fs.readFileSync(result.filePaths[0], 'utf8').trim();
+    const savePath = getBackgroundContextPath();
+    fs.mkdirSync(path.dirname(savePath), { recursive: true });
+    fs.writeFileSync(savePath, content, 'utf8');
+    if (geminiService) {
+      geminiService.setBackgroundContext(content);
+    }
+    return { success: true, text: content };
+  } catch (error) {
+    console.error('Error loading background context file:', error);
     return { success: false, error: error.message };
   }
 });
@@ -1260,14 +1128,105 @@ ipcMain.handle('get-conversation-history', async () => {
 });
 
 // App event handlers
-app.whenReady().then(() => {
+ipcMain.handle('license:activate', async (event, code) => {
+  try {
+    const payload = code || {};
+    if (!payload.geminiKey || !payload.deepgramKey) {
+      return { valid: false, error: 'Gemini and Deepgram API keys are required.' };
+    }
+    apiSecretStore.save({ geminiKey: payload.geminiKey, deepgramKey: payload.deepgramKey });
+    process.env.GEMINI_API_KEY = payload.geminiKey;
+    process.env.DEEPGRAM = payload.deepgramKey;
+    initializeGemini();
+
+    let result = { valid: true };
+    if (licenseRequired) {
+      const leaseStatus = await licenseManager.checkLocalLease();
+      if (!leaseStatus.valid) result = await licenseManager.activate(payload.code);
+    }
+    if (result.valid) setImmediate(() => startLicensedApp());
+    return result;
+  } catch (error) {
+    return { valid: false, error: error.message };
+  }
+});
+
+ipcMain.handle('license:status', async () => {
+  try {
+    return await licenseManager.checkLocalLease();
+  } catch (error) {
+    return { valid: false, reason: error.message };
+  }
+});
+
+function createActivationWindow() {
+  if (activationWindow && !activationWindow.isDestroyed()) {
+    activationWindow.show();
+    activationWindow.focus();
+    return;
+  }
+  activationWindow = new BrowserWindow({
+    width: 520,
+    height: 430,
+    resizable: false,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      preload: path.join(__dirname, 'activation-preload.js'),
+    },
+  });
+  activationWindow.loadFile(path.join(__dirname, 'activation.html'));
+  activationWindow.on('closed', () => { activationWindow = null; });
+}
+
+let licensedAppStarted = false;
+function startLicensedApp() {
+  if (licensedAppStarted) {
+    if (activationWindow) activationWindow.close();
+    return;
+  }
+  licensedAppStarted = true;
+  if (activationWindow) activationWindow.close();
   console.log('App is ready, creating window...');
   createStealthWindow();
   registerStealthShortcuts();
-  
   isVisible = true;
-  
   console.log('Window setup complete - will show after content loads');
+  setInterval(async () => {
+    try {
+      const status = await licenseManager.checkLocalLease(true);
+      if (!status.valid && !status.offline) app.quit();
+    } catch (error) {
+      console.error('License check failed:', error.message);
+    }
+  }, 24 * 60 * 60 * 1000).unref();
+}
+
+app.whenReady().then(async () => {
+  let apiKeysPresent = false;
+  try {
+    const stored = apiSecretStore.load();
+    apiKeysPresent = Boolean(
+      (stored.geminiKey || process.env.GEMINI_API_KEY) &&
+      (stored.deepgramKey || process.env.DEEPGRAM)
+    );
+  } catch {
+    apiKeysPresent = Boolean(process.env.GEMINI_API_KEY && process.env.DEEPGRAM);
+  }
+
+  if (!licenseRequired) {
+    if (apiKeysPresent) startLicensedApp();
+    else createActivationWindow();
+    return;
+  }
+  try {
+    const status = await licenseManager.checkLocalLease();
+    if (status.valid && apiKeysPresent) startLicensedApp();
+    else createActivationWindow();
+  } catch (error) {
+    console.error('License check failed:', error.message);
+    createActivationWindow();
+  }
 });
 
 app.on('window-all-closed', () => {
@@ -1275,32 +1234,24 @@ app.on('window-all-closed', () => {
 });
 
 app.on('activate', () => {
-  if (BrowserWindow.getAllWindows().length === 0) {
-    createStealthWindow();
+  if (!licenseRequired || licensedAppStarted) {
+    if (BrowserWindow.getAllWindows().length === 0) createStealthWindow();
+  } else if (!activationWindow) {
+    createActivationWindow();
   }
+  /* if (BrowserWindow.getAllWindows().length === 0) {
+    createStealthWindow();
+  } */
 });
 
 app.on('will-quit', () => {
-  globalShortcut.unregisterAll();
-  
-  screenshots.forEach(path => {
-    if (fs.existsSync(path)) fs.unlinkSync(path);
-  });
+  cleanupBeforeExit();
 });
 
 app.on('web-contents-created', (event, contents) => {
-  contents.on('new-window', (event, navigationUrl) => {
-    // Allow OAuth popups, block everything else
-    if (navigationUrl.includes('accounts.google.com') || 
-        navigationUrl.includes('chatgpt.com') || 
-        navigationUrl.includes('auth0.com') ||
-        navigationUrl.includes('openai.com')) {
-      return; // Allow
-    }
+  contents.on('new-window', (event) => {
     event.preventDefault();
   });
-  
-  // Do NOT block navigation — ChatGPT and OAuth need full navigation freedom
 });
 
 process.title = 'SystemIdleProcess';

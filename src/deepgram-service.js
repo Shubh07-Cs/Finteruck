@@ -55,7 +55,7 @@ class DeepgramService {
 
       const params = new URLSearchParams({
         model: 'nova-3',
-        language: 'en',
+        language: 'multi',
         encoding: 'linear16',
         sample_rate: '16000',
         channels: '1',
@@ -72,6 +72,8 @@ class DeepgramService {
         utterance_end_ms: '3000',
         vad_events: 'true',
       });
+      params.append('language_hint', 'en');
+      params.append('language_hint', 'hi');
 
       const url = `wss://api.deepgram.com/v1/listen?${params.toString()}`;
 

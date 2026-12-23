@@ -3,19 +3,111 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>AI Assistant</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob: mediastream:;">
+  <title>Stealth Assistant</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <div id="app" class="glass-container">
-    <!-- Draggable Header with Close Button -->
-    <div class="drag-handle">
-      <button id="close-app-btn" class="close-app-btn" title="Close Application">×</button>
+  <div id="app" class="stealth-shell">
+    <!-- Draggable Top Bar -->
+    <header id="stealth-drag-bar" class="drag-bar">
+      <div class="bar-left">
+        <span id="stealth-deepgram-dot" class="dg-dot" title="Deepgram listening"></span>
+        <span id="dg-status-label" class="dg-label">Idle</span>
+        <span id="model-pill" class="model-pill" title="Active Gemini Model">gemini-3.5-flash-lite</span>
+      </div>
+
+      <div class="bar-actions">
+        <button id="btn-toggle-dg" class="bar-btn" title="Toggle Listening (Alt+R)">Mic</button>
+        <button id="btn-screenshot" class="bar-btn" title="Take Screenshot (Alt+S)">
+          Shot <span id="shot-count">0/3</span>
+        </button>
+        <button id="btn-analyze" class="bar-btn bar-btn-accent" title="Analyze Screenshots (Alt+A)">Analyze</button>
+        <button id="btn-context" class="bar-btn" title="Preload Resume / Role Context">
+          Context<span id="context-dot" class="context-dot hidden"></span>
+        </button>
+        <button id="btn-clear" class="bar-btn" title="Clear Chat & Screenshots">Clear</button>
+        <button id="stealth-minimize-btn" class="win-btn win-min" title="Collapse">-</button>
+        <button id="close-app-btn" class="win-btn win-close" title="Close">×</button>
+      </div>
+    </header>
+
+    <!-- Live Deepgram Transcript Preview -->
+    <div id="stealth-interim-bar" class="interim-bar hidden">
+      <span id="stealth-interim-text" class="interim-text"></span>
+      <button id="btn-flush-now" class="flush-btn" title="Send Now (Alt+Enter)">Send Now</button>
     </div>
-    
-    <!-- Hidden status text for feedback -->
-    <div id="status-text" class="status-text" style="display: none;">AI Assistant</div>
-    
+
+    <!-- Preloaded Background Context Drawer -->
+    <div id="context-drawer" class="context-drawer hidden">
+      <div class="context-header">
+        <span>Background Context (Resume / Role / Tech Stack)</span>
+        <span id="context-stats" class="context-stats">0 chars · ~0 tokens</span>
+      </div>
+      <textarea
+        id="context-input"
+        class="context-input"
+        rows="4"
+        placeholder="Paste your resume summary, role, or tech stack here (persists across restarts)..."
+      ></textarea>
+      <div class="context-footer">
+        <span class="context-tip">Injected into Q&amp;A and screenshot analysis. Press <code>Esc</code> to close.</span>
+        <div class="context-actions">
+          <button id="btn-load-context-file" class="bar-btn" title="Load from .txt or .md file">Load File</button>
+          <button id="btn-clear-context" class="bar-btn">Clear</button>
+          <button id="btn-close-context" class="bar-btn">Cancel</button>
+          <button id="btn-save-context" class="flush-btn">Save</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Main Chat / Response Stream -->
+    <main id="chat-feed" class="chat-feed">
+      <div class="empty-state" id="empty-state">
+        <div class="empty-title">Ready for Interview</div>
+        <div class="empty-sub">Live streaming answers with multi-turn context &amp; screenshot analysis.</div>
+        <div class="empty-hints">
+          <span><code>Alt+R</code> Listen</span>
+          <span><code>Alt+Enter</code> Send now</span>
+          <span><code>Alt+S</code> Screenshot</span>
+          <span><code>Alt+A</code> Analyze</span>
+          <span><code>Ctrl+Alt+Shift+H</code> Opacity</span>
+          <span><code>Ctrl+Alt+Shift+X</code> Wipe &amp; hide</span>
+        </div>
+      </div>
+    </main>
+
+    <!-- Compact Mode & Quick Action Strip -->
+    <div class="quick-strip">
+      <div class="mode-group" role="group" aria-label="Response style">
+        <button class="mode-pill active" data-mode="short" title="Casual student tone, 2-3 lines">Short</button>
+        <button class="mode-pill" data-mode="detailed" title="Structured answer with trade-offs">Detailed</button>
+        <button class="mode-pill" data-mode="code" title="Optimal code + complexity + edge cases">Code</button>
+      </div>
+      <div class="chip-group">
+        <button class="chip-btn" data-quick="Explain that more simply in 2 lines.">Simplify</button>
+        <button class="chip-btn" data-quick="What is the time and space complexity of that?">Complexity</button>
+        <button class="chip-btn" data-quick="What edge cases should I mention?">Edge Cases</button>
+        <button class="chip-btn" data-quick="Show that in Java instead.">Java</button>
+        <button class="chip-btn" id="btn-notes" title="Generate meeting notes from this session">Notes</button>
+      </div>
+    </div>
+
+    <!-- Bottom Input Bar -->
+    <footer class="composer-bar">
+      <button id="bottom-minimize-btn" class="win-btn win-min" title="Collapse">-</button>
+      <textarea
+        id="prompt-input"
+        class="prompt-input"
+        rows="1"
+        placeholder="Ask Gemini directly... (Enter to send, Shift+Enter for newline)"
+      ></textarea>
+      <button id="btn-send" class="send-btn" title="Send">Send</button>
+    </footer>
+
+    <!-- Status Toast -->
+    <div id="status-text" class="status-toast hidden"></div>
+
     <!-- Emergency Overlay -->
     <div id="emergency-overlay" class="emergency-overlay hidden">
       <div class="emergency-message">HIDDEN</div>

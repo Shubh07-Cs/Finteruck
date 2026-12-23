@@ -297,15 +297,29 @@ Include:
 - Professional closing
 `.trim(),
 
-    ANSWER_QUESTION: (contextString, question) => `
+    ANSWER_QUESTION: (contextString, question, backgroundContext = '') => `
 You are Invisibrain, an expert Python programming assistant.
 
-${contextString ? `Previous conversation:\n${contextString}\n\n` : ''}
+${backgroundContext ? `Candidate Background:\n${backgroundContext}\n\n` : ''}${contextString ? `Previous conversation:\n${contextString}\n\n` : ''}
 
 Question: ${question}
 
 Provide a clear, concise answer focusing on Python best practices and optimization.
 `.trim(),
+
+    INTERVIEW_ANSWER: (contextString, question, backgroundContext = '', mode = 'short') => {
+        const rulesByMode = {
+            short: '[RULES: Answer like a normal college student talking in an interview — casual, simple words, no fancy vocabulary. Sound natural and conversational like you are explaining to a friend. Use correct technical terms only where needed. MAX 2-3 lines. No intro, no filler, no "Sure!", no "Great question!", no repeating the question. For code: just the code + 1-line explanation. Go.]',
+            detailed: '[RULES: Answer clearly and naturally like a strong candidate in an interview. Cover the core concept, why it works, one practical example or trade-off, and time/space complexity if applicable. Use clean bullet points when helpful. No intro filler like "Sure!" or "Great question!".]',
+            code: '[RULES: Provide the optimal, clean, working solution in Python (or Java only if explicitly asked). Include brief inline comments, time and space complexity, and 2-3 important edge cases. No intro filler.]',
+        };
+        const rules = rulesByMode[mode] || rulesByMode.short;
+        return `
+${rules}
+
+${backgroundContext ? `Candidate Background:\n${backgroundContext}\n\n` : ''}${contextString ? `Previous conversation:\n${contextString}\n\n` : ''}Interviewer / User: ${question}
+`.trim();
+    },
 
     INSIGHTS: (contextString) => `
 Analyze this conversation and provide insights:
@@ -325,16 +339,26 @@ Include:
 // ============================================================================
 
 class GeminiService {
-    constructor(apiKey) {
+    constructor(apiKey, options = {}) {
         this.genAI = new GoogleGenerativeAI(apiKey);
+        this.onModelChange = options.onModelChange || null;
 
-        // Initialize the model (try fallback if needed)
+        // Model fallback chain (keeps configured primary, switches at runtime on 404/unsupported)
+        this.modelCandidates = [
+            process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
+            'gemini-2.5-flash-lite',
+            'gemini-2.5-flash',
+        ].filter((m, i, arr) => m && arr.indexOf(m) === i);
+        this.currentModelIndex = 0;
+        this.activeModelName = this.modelCandidates[0];
+
+        // Initialize the model
         this._initializeModel();
 
         // Rate limiting configuration
         this.requestQueue = [];
         this.lastRequestTime = 0;
-        this.minRequestInterval = 6000; // 6 seconds (10 RPM = 1 request per 6 seconds)
+        this.minRequestInterval = 5500; // 5.5 seconds between requests (~10.9 RPM)
         this.maxRetries = 3;
         this.isProcessing = false;
 
@@ -346,6 +370,7 @@ class GeminiService {
         // Conversation context management
         this.conversationHistory = [];
         this.maxHistoryLength = 20;
+        this.backgroundContext = '';
     }
 
     // ========================================================================
@@ -353,18 +378,38 @@ class GeminiService {
     // ========================================================================
 
     _initializeModel() {
-        try {
-            this.model = this.genAI.getGenerativeModel({
-                model: "gemini-3.1-flash-lite"
-            });
-            console.log('Model initialized: gemini-3.1-flash-lite');
-        } catch (error) {
-            console.warn('Primary model failed, using fallback:', error);
-            this.model = this.genAI.getGenerativeModel({
-                model: "gemini-3.0-flash"
-            });
-            console.log('Fallback model initialized: gemini-3.0-flash');
+        const modelName = this.modelCandidates[this.currentModelIndex];
+        this.model = this.genAI.getGenerativeModel({ model: modelName });
+        this.activeModelName = modelName;
+        console.log(`Model initialized: ${modelName}`);
+    }
+
+    getActiveModel() {
+        return this.activeModelName;
+    }
+
+    _isModelNotFoundError(error) {
+        const msg = String(error?.message || '').toLowerCase();
+        return (
+            msg.includes('404') ||
+            msg.includes('not found') ||
+            msg.includes('model_not_found') ||
+            msg.includes('is not supported for')
+        );
+    }
+
+    _switchToNextModel() {
+        if (this.currentModelIndex + 1 >= this.modelCandidates.length) {
+            return false;
         }
+        const prev = this.activeModelName;
+        this.currentModelIndex += 1;
+        this._initializeModel();
+        console.warn(`Switched Gemini model from ${prev} to ${this.activeModelName}`);
+        if (typeof this.onModelChange === 'function') {
+            this.onModelChange(this.activeModelName, prev);
+        }
+        return true;
     }
 
     // ========================================================================
@@ -384,19 +429,57 @@ class GeminiService {
 
     estimateTokens(text) {
         // Rough estimate: 1 token ≈ 4 characters
-        return Math.ceil(text.length / 4);
+        return Math.ceil(String(text || '').length / 4);
     }
 
-    async waitForRateLimit() {
+    estimateRequestTokens(data) {
+        if (typeof data === 'string') {
+            return this.estimateTokens(data);
+        }
+        if (Array.isArray(data)) {
+            let total = 0;
+            for (const part of data) {
+                if (typeof part === 'string') {
+                    total += this.estimateTokens(part);
+                } else if (part && typeof part.text === 'string') {
+                    total += this.estimateTokens(part.text);
+                } else if (part && part.inlineData) {
+                    const mime = String(part.inlineData.mimeType || '');
+                    if (mime.startsWith('image/')) {
+                        // Gemini charges ~258-1032 tokens per image, NOT base64.length / 4
+                        total += 1000;
+                    } else if (mime.startsWith('audio/')) {
+                        total += Math.max(32, Math.ceil((part.inlineData.data?.length || 0) / 4000) * 32);
+                    } else {
+                        total += 500;
+                    }
+                }
+            }
+            return total;
+        }
+        return this.estimateTokens(JSON.stringify(data));
+    }
+
+    async waitForRateLimit(onStatus = null) {
         const now = Date.now();
         const timeSinceLastRequest = now - this.lastRequestTime;
 
         if (timeSinceLastRequest < this.minRequestInterval) {
-            const waitTime = this.minRequestInterval - timeSinceLastRequest;
-            console.log(`Rate limit: waiting ${waitTime}ms`);
-            await new Promise(resolve => setTimeout(resolve, waitTime));
+            let remaining = this.minRequestInterval - timeSinceLastRequest;
+            console.log(`Rate limit: waiting ${remaining}ms`);
+            while (remaining > 0) {
+                if (typeof onStatus === 'function') {
+                    onStatus(`Rate limit: sending in ${(remaining / 1000).toFixed(1)}s...`);
+                }
+                const step = Math.min(remaining, 250);
+                await new Promise(resolve => setTimeout(resolve, step));
+                remaining -= step;
+            }
         }
 
+        if (typeof onStatus === 'function') {
+            onStatus('Thinking...');
+        }
         this.lastRequestTime = Date.now();
     }
 
@@ -415,7 +498,7 @@ class GeminiService {
             const request = this.requestQueue.shift();
 
             try {
-                await this.waitForRateLimit();
+                await this.waitForRateLimit(request.onStatus);
                 const result = await this._executeRequest(request);
                 request.resolve(result);
             } catch (error) {
@@ -427,42 +510,99 @@ class GeminiService {
     }
 
     async _executeRequest(request, retryCount = 0) {
+        const startedAt = Date.now();
+        let emittedAnyChunk = false;
+
         try {
             this.checkAndResetDailyLimit();
 
-            // Check daily token limit
-            const estimatedTokens = this.estimateTokens(JSON.stringify(request.data));
-            if (this.dailyTokenCount + estimatedTokens > this.maxDailyTokens) {
+            // Accurate token estimate (avoids inflating base64 image payloads)
+            const estimatedInputTokens = this.estimateRequestTokens(request.data);
+            if (this.dailyTokenCount + estimatedInputTokens > this.maxDailyTokens) {
                 throw new Error('Daily token limit reached');
             }
 
-            // Execute request based on type
-            let result;
-            if (request.type === 'text') {
-                result = await this.model.generateContent(request.data);
-            } else if (request.type === 'multimodal') {
-                result = await this.model.generateContent(request.data);
+            // Streaming execution path
+            if (typeof request.onChunk === 'function') {
+                const streamResult = await this.model.generateContentStream(request.data);
+                let fullText = '';
+                let ttftMs = null;
+
+                for await (const chunk of streamResult.stream) {
+                    let chunkText = '';
+                    try {
+                        chunkText = chunk.text();
+                    } catch {
+                        chunkText = '';
+                    }
+                    if (chunkText) {
+                        if (ttftMs === null) {
+                            ttftMs = Date.now() - startedAt;
+                        }
+                        emittedAnyChunk = true;
+                        fullText += chunkText;
+                        request.onChunk(fullText, chunkText, {
+                            model: this.activeModelName,
+                            ttftMs,
+                        });
+                    }
+                }
+
+                const totalMs = Date.now() - startedAt;
+                this.dailyTokenCount += estimatedInputTokens + this.estimateTokens(fullText);
+
+                if (typeof request.onMeta === 'function') {
+                    request.onMeta({
+                        model: this.activeModelName,
+                        ttftMs: ttftMs ?? totalMs,
+                        totalMs,
+                    });
+                }
+                return fullText;
             }
 
-            // Update token count
-            this.dailyTokenCount += estimatedTokens;
+            // Non-streaming execution path
+            const result = await this.model.generateContent(request.data);
+            const text = result.response.text();
+            const totalMs = Date.now() - startedAt;
+            const reportedTokens = result.response?.usageMetadata?.totalTokenCount;
+            this.dailyTokenCount += reportedTokens || (estimatedInputTokens + this.estimateTokens(text));
 
-            return result.response.text();
+            if (typeof request.onMeta === 'function') {
+                request.onMeta({
+                    model: this.activeModelName,
+                    ttftMs: totalMs,
+                    totalMs,
+                });
+            }
+            return text;
 
         } catch (error) {
-            console.error(`Request error (attempt ${retryCount + 1}):`, error.message);
+            console.error(`Request error [${this.activeModelName}] (attempt ${retryCount + 1}):`, error.message);
 
-            // Retry logic for rate limit or server errors
-            if (retryCount < this.maxRetries) {
+            // Runtime fallback if primary model is unavailable / 404
+            if (!emittedAnyChunk && this._isModelNotFoundError(error) && this._switchToNextModel()) {
+                if (typeof request.onStatus === 'function') {
+                    onStatusSafe(request.onStatus, `Switching to ${this.activeModelName}...`);
+                }
+                return await this._executeRequest(request, retryCount);
+            }
+
+            // Retry logic for transient rate limit or server errors (only before emitting partial stream)
+            if (!emittedAnyChunk && retryCount < this.maxRetries) {
+                const msg = String(error?.message || '');
                 const isRetryable =
-                    error.message.includes('429') ||
-                    error.message.includes('500') ||
-                    error.message.includes('503') ||
-                    error.message.includes('RATE_LIMIT');
+                    msg.includes('429') ||
+                    msg.includes('500') ||
+                    msg.includes('503') ||
+                    msg.includes('RATE_LIMIT') ||
+                    msg.toLowerCase().includes('fetch failed') ||
+                    msg.toLowerCase().includes('overloaded');
 
                 if (isRetryable) {
-                    const backoffTime = Math.pow(2, retryCount) * 2000; // Exponential backoff
+                    const backoffTime = Math.pow(2, retryCount) * 2000;
                     console.log(`Retrying in ${backoffTime}ms...`);
+                    onStatusSafe(request.onStatus, `Temporary error, retrying in ${(backoffTime / 1000).toFixed(0)}s...`);
                     await new Promise(resolve => setTimeout(resolve, backoffTime));
                     return await this._executeRequest(request, retryCount + 1);
                 }
@@ -485,6 +625,14 @@ class GeminiService {
         }
     }
 
+    setBackgroundContext(text) {
+        this.backgroundContext = (text || '').trim();
+    }
+
+    getBackgroundContext() {
+        return this.backgroundContext;
+    }
+
     clearHistory() {
         this.conversationHistory = [];
     }
@@ -504,6 +652,9 @@ class GeminiService {
             const request = {
                 type: 'text',
                 data: prompt,
+                onChunk: options.onChunk || null,
+                onStatus: options.onStatus || null,
+                onMeta: options.onMeta || null,
                 resolve,
                 reject
             };
@@ -518,6 +669,9 @@ class GeminiService {
             const request = {
                 type: 'multimodal',
                 data: parts,
+                onChunk: options.onChunk || null,
+                onStatus: options.onStatus || null,
+                onMeta: options.onMeta || null,
                 resolve,
                 reject
             };
@@ -605,9 +759,35 @@ class GeminiService {
      */
     async answerQuestion(question) {
         const contextString = this.getContextString();
-        const prompt = PROMPTS.ANSWER_QUESTION(contextString, question);
+        const prompt = PROMPTS.ANSWER_QUESTION(contextString, question, this.backgroundContext);
 
         const result = await this.generateText(prompt);
+        this.addToHistory('user', question);
+        this.addToHistory('assistant', result);
+        return result;
+    }
+
+    /**
+     * Answer a live interview question or chat prompt using concise student-tone rules
+     * @param {string} question - Transcript or typed prompt
+     * @returns {Promise<string>} - Concise conversational response
+     */
+    async answerInterviewQuestion(question, options = {}) {
+        // Support legacy signature: answerInterviewQuestion(question, onChunkFn)
+        const opts = typeof options === 'function' ? { onChunk: options } : (options || {});
+        const contextString = this.getContextString();
+        const prompt = PROMPTS.INTERVIEW_ANSWER(
+            contextString,
+            question,
+            this.backgroundContext,
+            opts.mode || 'short'
+        );
+
+        const result = await this.generateText(prompt, {
+            onChunk: opts.onChunk,
+            onStatus: opts.onStatus,
+            onMeta: opts.onMeta,
+        });
         this.addToHistory('user', question);
         this.addToHistory('assistant', result);
         return result;
@@ -632,5 +812,11 @@ class GeminiService {
 // ============================================================================
 // EXPORTS
 // ============================================================================
+
+function onStatusSafe(fn, msg) {
+    if (typeof fn === 'function') {
+        try { fn(msg); } catch {}
+    }
+}
 
 module.exports = GeminiService;

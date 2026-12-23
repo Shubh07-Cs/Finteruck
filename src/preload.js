@@ -77,41 +77,8 @@ try {
         return { error: err.message };
       });
     },
-    
-    // Voice functionality
-    startVoiceRecognition: () => {
-      console.log('PreloadAPI: startVoiceRecognition called');
-      return ipcRenderer.invoke('start-voice-recognition').catch(err => {
-        console.error('PreloadAPI: startVoiceRecognition error:', err);
-        return { error: err.message };
-      });
-    },
-    stopVoiceRecognition: () => {
-      console.log('PreloadAPI: stopVoiceRecognition called');
-      return ipcRenderer.invoke('stop-voice-recognition').catch(err => {
-        console.error('PreloadAPI: stopVoiceRecognition error:', err);
-        return { error: err.message };
-      });
-    },
 
-    convertAudio: (audioData) => {
-      console.log('PreloadAPI: convertAudio called');
-      return ipcRenderer.invoke('convert-audio', audioData).catch(err => {
-        console.error('PreloadAPI: convertAudio error:', err);
-        return null;
-      });
-    },
-
-    // New Cluely-style features
-
-    // Transcribe audio using Gemini
-    transcribeAudio: (base64Audio, mimeType) => {
-      console.log('PreloadAPI: transcribeAudio called');
-      return ipcRenderer.invoke('transcribe-audio', base64Audio, mimeType).catch(err => {
-        console.error('PreloadAPI: transcribeAudio error:', err);
-        return { success: false, error: err.message };
-      });
-    },
+    // Meeting & Q&A features
 
     addVoiceTranscript: (transcript) => {
       console.log('PreloadAPI: addVoiceTranscript called');
@@ -195,10 +162,10 @@ try {
     },
     
     onAnalysisStart: (callback) => {
-      const handler = () => {
+      const handler = (event, data) => {
         console.log('PreloadAPI: onAnalysisStart event received');
         try {
-          callback();
+          callback(data);
         } catch (err) {
           console.error('PreloadAPI: onAnalysisStart callback error:', err);
         }
@@ -264,12 +231,6 @@ try {
       return () => ipcRenderer.removeListener('trigger-analyze', handler);
     },
 
-    onToggleVoiceRecognition: (callback) => {
-      const handler = () => callback();
-      ipcRenderer.on('toggle-voice-recognition', handler);
-      return () => ipcRenderer.removeListener('toggle-voice-recognition', handler);
-    },
-    
     onError: (callback) => {
       const handler = (event, message) => {
         console.log('PreloadAPI: onError event received, message:', message);
@@ -283,120 +244,6 @@ try {
       return () => {
         console.log('PreloadAPI: removing onError listener');
         ipcRenderer.removeListener('error', handler);
-      };
-    },
-    
-    // Voice recognition events
-    onVoiceTranscript: (callback) => {
-      const handler = (event, data) => {
-        console.log('PreloadAPI: onVoiceTranscript event received');
-        try {
-          callback(data);
-        } catch (err) {
-          console.error('PreloadAPI: onVoiceTranscript callback error:', err);
-        }
-      };
-      ipcRenderer.on('voice-transcript', handler);
-      return () => {
-        console.log('PreloadAPI: removing onVoiceTranscript listener');
-        ipcRenderer.removeListener('voice-transcript', handler);
-      };
-    },
-
-    onVoiceError: (callback) => {
-      const handler = (event, error) => {
-        console.log('PreloadAPI: onVoiceError event received, error:', error);
-        try {
-          callback(error);
-        } catch (err) {
-          console.error('PreloadAPI: onVoiceError callback error:', err);
-        }
-      };
-      ipcRenderer.on('voice-error', handler);
-      return () => {
-        console.log('PreloadAPI: removing onVoiceError listener');
-        ipcRenderer.removeListener('voice-error', handler);
-      };
-    },
-
-    // Vosk live transcription events
-    onVoskStatus: (callback) => {
-      const handler = (event, data) => {
-        console.log('PreloadAPI: onVoskStatus event received, status:', data.status);
-        try {
-          callback(data);
-        } catch (err) {
-          console.error('PreloadAPI: onVoskStatus callback error:', err);
-        }
-      };
-      ipcRenderer.on('vosk-status', handler);
-      return () => {
-        console.log('PreloadAPI: removing onVoskStatus listener');
-        ipcRenderer.removeListener('vosk-status', handler);
-      };
-    },
-
-    onVoskPartial: (callback) => {
-      const handler = (event, data) => {
-        console.log('PreloadAPI: onVoskPartial event received');
-        try {
-          callback(data);
-        } catch (err) {
-          console.error('PreloadAPI: onVoskPartial callback error:', err);
-        }
-      };
-      ipcRenderer.on('vosk-partial', handler);
-      return () => {
-        console.log('PreloadAPI: removing onVoskPartial listener');
-        ipcRenderer.removeListener('vosk-partial', handler);
-      };
-    },
-
-    onVoskFinal: (callback) => {
-      const handler = (event, data) => {
-        console.log('PreloadAPI: onVoskFinal event received');
-        try {
-          callback(data);
-        } catch (err) {
-          console.error('PreloadAPI: onVoskFinal callback error:', err);
-        }
-      };
-      ipcRenderer.on('vosk-final', handler);
-      return () => {
-        console.log('PreloadAPI: removing onVoskFinal listener');
-        ipcRenderer.removeListener('vosk-final', handler);
-      };
-    },
-
-    onVoskError: (callback) => {
-      const handler = (event, data) => {
-        console.log('PreloadAPI: onVoskError event received, error:', data.error);
-        try {
-          callback(data);
-        } catch (err) {
-          console.error('PreloadAPI: onVoskError callback error:', err);
-        }
-      };
-      ipcRenderer.on('vosk-error', handler);
-      return () => {
-        console.log('PreloadAPI: removing onVoskError listener');
-        ipcRenderer.removeListener('vosk-error', handler);
-      };
-    },
-
-    onVoskStopped: (callback) => {
-      const handler = () => {
-        console.log('PreloadAPI: onVoskStopped event received');
-        try {
-          callback();
-        } catch (err) {
-          console.error('PreloadAPI: onVoskStopped callback error:', err);
-        }
-      };
-      ipcRenderer.on('vosk-stopped', handler);
-      return () => {
-        console.log('PreloadAPI: removing onVoskStopped listener');
-        ipcRenderer.removeListener('vosk-stopped', handler);
       };
     },
     
@@ -419,6 +266,88 @@ try {
     },
 
     // Deepgram live transcription
+    toggleDeepgram: () => {
+      return ipcRenderer.invoke('toggle-deepgram').catch(err => {
+        console.error('PreloadAPI: toggleDeepgram error:', err);
+        return { active: false, error: err.message };
+      });
+    },
+
+    askGemini: (payload) => {
+      return ipcRenderer.invoke('ask-gemini', payload).catch(err => {
+        console.error('PreloadAPI: askGemini error:', err);
+        return { success: false, error: err.message };
+      });
+    },
+
+    getActiveModel: () => {
+      return ipcRenderer.invoke('get-active-model').catch(err => {
+        console.error('PreloadAPI: getActiveModel error:', err);
+        return 'gemini-3.5-flash-lite';
+      });
+    },
+
+    onGeminiStreamChunk: (callback) => {
+      const handler = (event, data) => {
+        try { callback(data); } catch (err) {
+          console.error('PreloadAPI: onGeminiStreamChunk callback error:', err);
+        }
+      };
+      ipcRenderer.on('gemini-stream-chunk', handler);
+      return () => ipcRenderer.removeListener('gemini-stream-chunk', handler);
+    },
+
+    onGeminiStatus: (callback) => {
+      const handler = (event, data) => {
+        try { callback(data); } catch (err) {
+          console.error('PreloadAPI: onGeminiStatus callback error:', err);
+        }
+      };
+      ipcRenderer.on('gemini-status', handler);
+      return () => ipcRenderer.removeListener('gemini-status', handler);
+    },
+
+    onGeminiModelChanged: (callback) => {
+      const handler = (event, data) => {
+        try { callback(data); } catch (err) {
+          console.error('PreloadAPI: onGeminiModelChanged callback error:', err);
+        }
+      };
+      ipcRenderer.on('gemini-model-changed', handler);
+      return () => ipcRenderer.removeListener('gemini-model-changed', handler);
+    },
+
+    onCollapseChanged: (callback) => {
+      const handler = (event, data) => {
+        try { callback(data); } catch (err) {
+          console.error('PreloadAPI: onCollapseChanged callback error:', err);
+        }
+      };
+      ipcRenderer.on('collapse-changed', handler);
+      return () => ipcRenderer.removeListener('collapse-changed', handler);
+    },
+
+    getBackgroundContext: () => {
+      return ipcRenderer.invoke('get-background-context').catch(err => {
+        console.error('PreloadAPI: getBackgroundContext error:', err);
+        return '';
+      });
+    },
+
+    saveBackgroundContext: (text) => {
+      return ipcRenderer.invoke('save-background-context', text).catch(err => {
+        console.error('PreloadAPI: saveBackgroundContext error:', err);
+        return { success: false, error: err.message };
+      });
+    },
+
+    loadBackgroundContextFile: () => {
+      return ipcRenderer.invoke('load-background-context-file').catch(err => {
+        console.error('PreloadAPI: loadBackgroundContextFile error:', err);
+        return { success: false, error: err.message };
+      });
+    },
+
     sendAudioChunk: (buffer) => {
       ipcRenderer.send('deepgram-audio-chunk', buffer);
     },
@@ -448,6 +377,16 @@ try {
       };
       ipcRenderer.on('deepgram-status', handler);
       return () => ipcRenderer.removeListener('deepgram-status', handler);
+    },
+
+    onDeepgramFlushNow: (callback) => {
+      const handler = () => {
+        try { callback(); } catch (err) {
+          console.error('PreloadAPI: onDeepgramFlushNow callback error:', err);
+        }
+      };
+      ipcRenderer.on('deepgram-flush-now', handler);
+      return () => ipcRenderer.removeListener('deepgram-flush-now', handler);
     },
 
     // Utility functions for debugging

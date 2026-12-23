@@ -11,15 +11,12 @@
   "dependencies": {
     "@google/generative-ai": "^0.24.1",
     "dotenv": "^16.3.1",
-    "jimp": "^1.6.1",
-    "node-window-manager": "^2.2.4",
     "screenshot-desktop": "^1.15.0",
     "ws": "^8.21.1"
   },
   "devDependencies": {
     "electron": "^33.4.11",
-    "electron-builder": "^25.0.0",
-    "esbuild": "^0.25.6"
+    "electron-builder": "^25.0.0"
   },
   "build": {
     "appId": "com.google.chrome",
@@ -36,13 +33,20 @@
       "!dist/**/*"
     ],
     "asarUnpack": [
-      "node_modules/screenshot-desktop/**/*",
-      "node_modules/node-window-manager/**/*"
+      "node_modules/screenshot-desktop/**/*"
     ],
     "extraResources": [
       {
         "from": ".env",
         "to": ".env"
+      },
+      {
+        "from": "C:\\Users\\shubh\\Downloads\\meeting-assistant\\capture-sidecar\\target\\release\\capture-sidecar.exe",
+        "to": "capture-sidecar.exe"
+      },
+      {
+        "from": "C:\\Users\\shubh\\Downloads\\meeting-assistant\\capture-sidecar\\models",
+        "to": "models"
       }
     ],
     "mac": {
