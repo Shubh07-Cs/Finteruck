@@ -1,0 +1,6 @@
+node_modules/
+dist/
+.env
+.stealth_screenshots/
+INTERVIEW_CONTEXT.txt
+*.log

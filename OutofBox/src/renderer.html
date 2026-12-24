@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob: mediastream:;">
+  <title>Zero-Silence HUD</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="app" class="hud-shell">
+    <!-- SUPER-MINIMIZED NOTCH PILL (shown only when collapsed; click anywhere or Alt+M to maximize) -->
+    <div id="super-mini-pill" class="super-mini-pill hidden" title="Click anywhere or press Alt+M to Maximize">
+      <span id="mini-dg-dot" class="dg-dot"></span>
+      <span id="mini-status-text" class="mini-status">Idle</span>
+      <span id="mini-cue-pill" class="mini-cue">HUD</span>
+      <button id="btn-super-max" class="win-btn win-max" title="Maximize (Alt+M)">+</button>
+    </div>
+
+    <!-- 8 PERIMETER MINIMIZE BUTTONS (4 corners + 4 mid-edges) -->
+    <button class="edge-min edge-lc js-min-btn" title="Super Minimize (Alt+M)">-</button>
+    <button class="edge-min edge-rc js-min-btn" title="Super Minimize (Alt+M)">-</button>
+    <button class="edge-min edge-bc js-min-btn" title="Super Minimize (Alt+M)">-</button>
+
+    <!-- Top Drag Bar -->
+    <header class="drag-bar">
+      <div class="bar-left">
+        <button class="win-btn win-min corner-min js-min-btn" title="Super Minimize (Alt+M)">-</button>
+        <span id="dg-dot" class="dg-dot" title="Deepgram listening"></span>
+        <span id="dg-label" class="dg-label">Idle</span>
+        <button id="btn-brains" class="brains-pill" title="View active AI lanes & race stats">
+          <span id="brains-summary">3 Brains</span>
+        </button>
+      </div>
+
+      <button class="edge-min-top js-min-btn" title="Super Minimize (Alt+M)">- Hide</button>
+
+      <div class="bar-actions">
+        <button id="btn-toggle-dg" class="bar-btn" title="Toggle Listening (Alt+R)">Mic</button>
+        <button id="btn-screenshot" class="bar-btn" title="Capture Screenshot (Alt+S)">
+          Shot <span id="shot-count">0/3</span>
+        </button>
+        <button id="btn-analyze" class="bar-btn bar-btn-accent" title="Analyze Screenshots (Alt+A)">Analyze</button>
+        <button id="btn-detach" class="bar-btn" title="Detach T=0 Cue Mini-Window (Ctrl+Alt+Shift+D)">Detach</button>
+        <button id="btn-context" class="bar-btn" title="Manage Resume / Context">
+          Context<span id="context-dot" class="context-dot hidden"></span>
+        </button>
+        <button id="btn-clear" class="bar-btn" title="Clear Session">Clear</button>
+        <button id="btn-min-top" class="win-btn win-min js-min-btn" title="Super Minimize (Alt+M)">-</button>
+        <button id="btn-close" class="win-btn win-close" title="Close">×</button>
+      </div>
+    </header>
+
+    <!-- Provider Health & Race Telemetry Popover -->
+    <div id="providers-drawer" class="providers-drawer hidden">
+      <div class="drawer-title">
+        <span>Active Lanes &amp; Hedged Race Stats</span>
+        <span class="drawer-sub">Add GROQ_API_KEY / CEREBRAS_API_KEY in .env for ~150ms opener</span>
+      </div>
+      <div id="providers-list" class="providers-list"></div>
+    </div>
+
+    <!-- Preloaded Context Drawer -->
+    <div id="context-drawer" class="context-drawer hidden">
+      <div class="context-header">
+        <span>Brain 0 Memory Context (Resume / Projects / HR)</span>
+        <span id="context-stats" class="context-stats">0 cards · 0 chars</span>
+      </div>
+      <textarea id="context-input" class="context-input" rows="4" placeholder="Paste context or click Load File..."></textarea>
+      <div class="context-footer">
+        <span class="context-tip">Auto-sliced to ~400 tokens for Brain 1 · Press <code>Esc</code> to close</span>
+        <div class="context-actions">
+          <button id="btn-load-file" class="bar-btn">Load File</button>
+          <button id="btn-clear-context" class="bar-btn">Clear</button>
+          <button id="btn-close-context" class="bar-btn">Cancel</button>
+          <button id="btn-save-context" class="flush-btn">Save</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- PINNED T=0 CUE STRIP (Brain 0 Instant Recall + Brain 1 Ghost Opener) -->
+    <section id="cue-strip" class="cue-strip">
+      <div class="cue-top-row">
+        <div class="cue-badge-group">
+          <span id="cue-state-badge" class="cue-badge idle">T=0 CUE</span>
+          <span id="cue-lane-label" class="cue-lane">Listening for keywords &amp; questions…</span>
+        </div>
+        <div id="memory-chips" class="memory-chips"></div>
+      </div>
+      <div id="cue-opener" class="cue-opener empty">
+        Your exact project metrics and speakable opener will appear here <strong>before</strong> the interviewer finishes speaking.
+      </div>
+      <div id="cue-keywords" class="cue-keywords hidden"></div>
+    </section>
+
+    <!-- Live Transcript Preview Bar -->
+    <div id="interim-bar" class="interim-bar hidden">
+      <span id="interim-text" class="interim-text"></span>
+      <span id="gate-pill" class="gate-pill hidden"></span>
+      <button id="btn-flush-now" class="flush-btn" title="Send Now (Alt+Enter)">Send Now</button>
+    </div>
+
+    <!-- BRAIN 2: AUTHORITATIVE DEEP PANE -->
+    <main id="chat-feed" class="chat-feed">
+      <div id="empty-state" class="empty-state">
+        <div class="empty-title">Zero-Silence 3-Brain HUD</div>
+        <div class="empty-grid">
+          <div class="empty-card">
+            <div class="ec-tag tag-mem">Brain 0 · 0ms</div>
+            <div class="ec-desc">Instant local recall over your resume, metrics &amp; dates + filler gate.</div>
+          </div>
+          <div class="empty-card">
+            <div class="ec-tag tag-ghost">Brain 1 · Pre-T=0</div>
+            <div class="ec-desc">Speculative 1-line opener drafted while the interviewer is still talking.</div>
+          </div>
+          <div class="empty-card">
+            <div class="ec-tag tag-deep">Brain 2 · Hedged</div>
+            <div class="ec-desc">Full answer &amp; code via hedged multi-model racing. First token wins.</div>
+          </div>
+        </div>
+        <div class="empty-hints">
+          <span><code>Alt+M</code> Super Min/Max</span>
+          <span><code>Alt+R</code> Listen</span>
+          <span><code>Alt+Enter</code> Send now</span>
+          <span><code>Alt+S</code> Shot</span>
+          <span><code>Alt+A</code> Analyze</span>
+          <span><code>Ctrl+Alt+Shift+D</code> Detach cue</span>
+          <span><code>Ctrl+Alt+Shift+X</code> Wipe</span>
+        </div>
+      </div>
+    </main>
+
+    <!-- BRAIN 3: PRE-CACHED LIKELY NEXT FOLLOW-UPS -->
+    <div id="followup-bar" class="followup-bar hidden">
+      <span class="fu-label">Likely next (0ms):</span>
+      <div id="followup-pills" class="followup-pills"></div>
+    </div>
+
+    <!-- Mode & Quick Action Strip -->
+    <div class="quick-strip">
+      <div class="mode-group">
+        <button class="mode-pill active" data-mode="short">Short</button>
+        <button class="mode-pill" data-mode="detailed">Detailed</button>
+        <button class="mode-pill" data-mode="code">Code</button>
+      </div>
+      <div class="chip-group">
+        <button class="chip-btn" data-quick="Explain that more simply in 2 lines.">Simplify</button>
+        <button class="chip-btn" data-quick="What is the time and space complexity of that?">Complexity</button>
+        <button class="chip-btn" data-quick="What edge cases should I mention?">Edge Cases</button>
+        <button class="chip-btn" data-quick="Show that in Java instead.">Java</button>
+        <button class="chip-btn" id="btn-notes">Notes</button>
+      </div>
+    </div>
+
+    <!-- Bottom Composer Bar (with Bottom-Left & Bottom-Right corner minimize buttons) -->
+    <footer class="composer-bar">
+      <button id="btn-min-bottom" class="win-btn win-min js-min-btn" title="Super Minimize (Alt+M)">-</button>
+      <textarea id="prompt-input" class="prompt-input" rows="1" placeholder="Ask manually or hit Alt+R to listen… (Enter sends)"></textarea>
+      <button id="btn-send" class="send-btn">Send</button>
+      <button class="win-btn win-min js-min-btn" title="Super Minimize (Alt+M)">-</button>
+    </footer>
+
+    <!-- Toast & Emergency Wipe Overlay -->
+    <div id="status-toast" class="status-toast hidden"></div>
+    <div id="emergency-overlay" class="emergency-overlay hidden">
+      <div class="emergency-message">WIPED</div>
+    </div>
+  </div>
+
+  <script src="renderer.js"></script>
+</body>
+</html>

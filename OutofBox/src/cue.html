@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';">
+  <title>T=0 Cue</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { width: 100vw; height: 100vh; overflow: hidden; background: transparent; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #f8fafc; }
+    .mini {
+      width: 100vw; height: 100vh;
+      background: rgba(12, 15, 22, 0.88);
+      backdrop-filter: blur(14px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 8px;
+      padding: 7px 11px;
+      display: flex; flex-direction: column; gap: 4px;
+      -webkit-app-region: drag;
+    }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .badge { font-size: 9px; font-weight: 700; letter-spacing: 0.06em; padding: 1px 6px; border-radius: 4px; background: rgba(148,163,184,0.2); color: #cbd5e1; text-transform: uppercase; }
+    .badge.drafting, .badge.draft_ready { background: rgba(245,158,11,0.28); color: #fcd34d; }
+    .badge.ready { background: rgba(34,197,94,0.26); color: #86efac; }
+    .badge.pivoted { background: rgba(244,63,94,0.28); color: #fda4af; }
+    .chips { display: flex; flex-wrap: wrap; gap: 4px; overflow: hidden; max-height: 18px; }
+    .chip { font-size: 9.5px; color: #99f6e4; background: rgba(20,184,166,0.18); border: 1px solid rgba(45,212,191,0.35); border-radius: 999px; padding: 0 6px; }
+    .opener { font-size: 13px; line-height: 1.35; font-weight: 500; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+    .cues { font-size: 10px; color: #cbd5e1; opacity: 0.85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  </style>
+</head>
+<body>
+  <div class="mini">
+    <div class="row">
+      <span id="badge" class="badge">T=0 CUE</span>
+      <div id="chips" class="chips"></div>
+    </div>
+    <div id="opener" class="opener">Waiting for question…</div>
+    <div id="cues" class="cues"></div>
+  </div>
+  <script src="cue.js"></script>
+</body>
+</html>

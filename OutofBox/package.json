@@ -1,0 +1,71 @@
+{
+  "name": "finter-outofbox",
+  "version": "2.0.0",
+  "description": "Zero-Silence 3-Brain Split HUD AI Interview Assistant (Local Recall + Speculative Ghost Opener + Hedged Multi-Provider Race)",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron . --enable-logging",
+    "build": "electron-builder"
+  },
+  "dependencies": {
+    "@google/generative-ai": "^0.24.1",
+    "dotenv": "^16.3.1",
+    "screenshot-desktop": "^1.15.0",
+    "ws": "^8.21.1"
+  },
+  "devDependencies": {
+    "electron": "^33.4.11",
+    "electron-builder": "^25.0.0"
+  },
+  "build": {
+    "appId": "com.google.chrome.hud",
+    "productName": "Google Chrome (2)",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "package.json",
+      "node_modules/**/*",
+      "!node_modules/.cache/**/*",
+      "!.git/**/*",
+      "!dist/**/*"
+    ],
+    "asarUnpack": [
+      "node_modules/screenshot-desktop/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": ".env",
+        "to": ".env"
+      },
+      {
+        "from": "C:\\Users\\shubh\\Downloads\\meeting-assistant\\capture-sidecar\\target\\release\\capture-sidecar.exe",
+        "to": "capture-sidecar.exe"
+      },
+      {
+        "from": "C:\\Users\\shubh\\Downloads\\meeting-assistant\\capture-sidecar\\models",
+        "to": "models"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/chrome.ico",
+      "requestedExecutionLevel": "asInvoker",
+      "verifyUpdateCodeSignature": false
+    },
+    "portable": {
+      "artifactName": "GoogleChrome.exe"
+    }
+  },
+  "author": "Shubham",
+  "license": "MIT"
+}

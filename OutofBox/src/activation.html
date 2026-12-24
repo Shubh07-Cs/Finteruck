@@ -1,0 +1,29 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Finter Activation</title>
+  <style>
+    body { margin: 0; background: #111827; color: #f9fafb; font-family: Segoe UI, sans-serif; }
+    main { max-width: 420px; margin: 70px auto; padding: 28px; background: #1f2937; border-radius: 12px; }
+    h1 { font-size: 22px; margin-top: 0; }
+    input, button { box-sizing: border-box; width: 100%; padding: 12px; margin-top: 12px; border-radius: 8px; }
+    input { border: 1px solid #4b5563; background: #111827; color: white; }
+    button { border: 0; background: #2563eb; color: white; cursor: pointer; }
+    button:disabled { opacity: .6; }
+    #status { min-height: 38px; margin-top: 14px; color: #d1d5db; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Activate Finter</h1>
+    <p>Enter the activation code if this computer is not licensed, plus your API keys.</p>
+    <input id="code" autocomplete="off" placeholder="Activation code (if required)">
+    <input id="gemini" type="password" autocomplete="off" placeholder="Gemini API key">
+    <input id="deepgram" type="password" autocomplete="off" placeholder="Deepgram API key">
+    <button id="activate">Activate this device</button>
+    <div id="status"></div>
+  </main>
+  <script src="./activation.js"></script>
+</body>
+</html>
